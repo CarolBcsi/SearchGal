@@ -79,3 +79,33 @@ test("梓澪 distinguishes a real empty page from a navigation page", async () =
   await expect(ziLing.search("无匹配")).resolves.toEqual({ count: 0, items: [] });
   await expect(ziLing.search("异常")).resolves.toMatchObject({ count: -1 });
 });
+
+test("月谣复用有效索引，过滤跨条目误配，过期或失败后重新获取", async () => {
+  const { default: moon } = await import("../src/platforms/gal/YueYao.ts");
+  const mock = vi.fn()
+    .mockResolvedValueOnce(new Response("<html>unavailable</html>"))
+    .mockResolvedValueOnce(new Response("<entry><title>bad</title>"))
+    .mockResolvedValueOnce(new Response(`<search>
+      <entry><title>缺链接</title></entry><entry><url>/wrong</url></entry>
+      <entry><title> 甲作品 </title><url>/one</url><content>乙</content></entry>
+      <entry><title>乙作品</title><url>/two</url></entry>
+    </search>`))
+    .mockResolvedValueOnce(new Response("<entry><title>新作品</title><url>/new</url></entry>"));
+  vi.stubGlobal("fetch", mock);
+  vi.useFakeTimers();
+  try {
+    await expect(moon.search("作品")).resolves.toMatchObject({ count: -1 });
+    await expect(moon.search("作品")).resolves.toMatchObject({ count: -1 });
+    await expect(moon.search("甲")).resolves.toEqual({
+      count: 1, items: [{ name: "甲作品", url: "https://www.sayafx.vip/one" }],
+    });
+    expect((await moon.search("乙")).items).toEqual([{ name: "乙作品", url: "https://www.sayafx.vip/two" }]);
+    await expect(moon.search("缺链接")).resolves.toEqual({ count: 0, items: [] });
+    expect(mock).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(600000);
+    expect((await moon.search("新")).items).toEqual([{ name: "新作品", url: "https://www.sayafx.vip/new" }]);
+    expect(mock).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});

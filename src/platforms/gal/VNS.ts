@@ -1,14 +1,18 @@
 import { load } from "cheerio/slim";
 import type { Platform, PlatformSearchResult, SearchResultItem } from "../../types";
 import { fetchClient } from "../../utils/httpClient";
-import { assertSearchPage, uniqueItems } from "../../utils/search";
+import { assertSearchPage } from "../../utils/search";
 
 const BASE_URL = "https://gal.saop.cc";
 const CACHE_TTL = 10 * 60 * 1000;
-let cachedItems: SearchResultItem[] | null = null;
+interface IndexedWork {
+  title: string;
+  item: SearchResultItem;
+}
+let cachedItems: IndexedWork[] | null = null;
 let cacheTime = 0;
 
-async function loadItems(): Promise<SearchResultItem[]> {
+async function loadItems(): Promise<IndexedWork[]> {
   if (cachedItems && Date.now() - cacheTime < CACHE_TTL) return cachedItems;
 
   const response = await fetchClient(`${BASE_URL}/`, {}, 2 * 1024 * 1024);
@@ -22,12 +26,14 @@ async function loadItems(): Promise<SearchResultItem[]> {
   const data: unknown = JSON.parse(json);
   if (!Array.isArray(data)) throw new Error("VNS 作品索引格式错误");
 
-  const items: SearchResultItem[] = [];
+  const items = new Map<string, SearchResultItem>();
   for (const item of data) {
     if (typeof item?.t !== "string" || typeof item.u !== "string" || !/^\/p\/\d+\/?$/.test(item.u)) continue;
-    items.push({ name: item.t.trim(), url: `${BASE_URL}${item.u}` });
+    const name = item.t.trim();
+    if (name) items.set(item.u, { name, url: BASE_URL + item.u });
   }
-  const results = uniqueItems(items);
+  // 每份目录只做一次 Unicode 归一化，索引字段不随结果下发。
+  const results = Array.from(items.values(), item => ({ title: normalizeTitle(item.name), item }));
   if (!results.length) throw new Error("VNS 作品索引为空");
   cachedItems = results;
   cacheTime = Date.now();
@@ -45,7 +51,10 @@ async function searchVNS(game: string): Promise<PlatformSearchResult> {
 
   try {
     const allItems = await loadItems();
-    const items = allItems.filter(item => normalizeTitle(item.name).includes(query));
+    const items: SearchResultItem[] = [];
+    for (const entry of allItems) {
+      if (entry.title.includes(query)) items.push(entry.item);
+    }
     return { count: items.length, items };
   } catch (error) {
     return { count: -1, items: [], error: error instanceof Error ? error.message : String(error) };
